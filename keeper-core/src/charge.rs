@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use solana_address::Address;
 use solana_instruction::Instruction;
-use solana_keypair::read_keypair_file;
+use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_transaction::Transaction;
@@ -57,8 +57,8 @@ fn receiver_owner(plan: &Plan) -> Address {
 /// Build the `transfer_subscription` instruction that charges one period of a
 /// subscription. Pure: every value it needs is already decoded.
 ///
-/// The subscriber and amount come from the subscription; the mint, destination,
-/// and amount limits from its plan; and the token program from the mint account.
+/// The subscriber and amount come from the subscription. The mint, destination,
+/// and amount limits from its plan and the token program from the mint account.
 fn build_transfer_instruction(
     subscription: &Pubkey,
     sub: &SubscriptionDelegation,
@@ -99,27 +99,16 @@ fn build_transfer_instruction(
     }))
 }
 
-/// Outcome of a charge submission.
-pub struct ChargeResult {
-    pub signature: String,
-    pub amount: u64,
+/// The on-chain state needed to charge a subscription.
+pub struct ChargeAccounts {
+    pub subscription: SubscriptionDelegation,
+    pub plan: Plan,
+    /// The program that owns the mint: classic SPL Token or Token-2022.
+    pub token_program: Address,
 }
 
-/// Charge the current period of one subscription by submitting a
-/// `transfer_subscription` instruction signed by the keeper's puller key.
-///
-/// Everything needed is read from the chain starting from the subscription
-/// address: the subscriber and amount from the subscription, the mint from its
-/// plan, and the token program from the mint account.
-pub async fn charge_subscription(
-    chain: &ChainClient,
-    keypair_path: &str,
-    subscription: &Pubkey,
-) -> Result<ChargeResult> {
-    let keypair = read_keypair_file(keypair_path)
-        .map_err(|e| anyhow::anyhow!("reading keypair {keypair_path}: {e}"))?;
-    let caller = keypair.pubkey();
-
+/// Read the subscription, its plan, and the plan mint's token program.
+pub async fn load_accounts(chain: &ChainClient, subscription: &Pubkey) -> Result<ChargeAccounts> {
     let sub_data = chain.get_account_data(subscription).await?;
     let sub =
         SubscriptionDelegation::from_bytes(&sub_data).context("decode subscription delegation")?;
@@ -129,30 +118,43 @@ pub async fn charge_subscription(
         .await?;
     let plan = Plan::from_bytes(&plan_data).context("decode plan")?;
 
-    // The token program is whichever program owns the mint (classic SPL or Token-2022).
     let mint_account = chain.get_account(&to_pubkey(&plan.data.mint)).await?;
-    let token_program = to_address(&mint_account.owner);
 
-    let instruction =
-        build_transfer_instruction(subscription, &sub, &plan, &token_program, &caller)?;
+    Ok(ChargeAccounts {
+        subscription: sub,
+        plan,
+        token_program: to_address(&mint_account.owner),
+    })
+}
 
+/// Build and sign the transaction that charges one period of `subscription`,
+/// with `keypair` as both the puller and the fee payer. The signature is known
+/// as soon as this returns, before anything is sent.
+pub async fn sign_charge(
+    chain: &ChainClient,
+    keypair: &Keypair,
+    subscription: &Pubkey,
+    accounts: &ChargeAccounts,
+) -> Result<Transaction> {
+    let caller = keypair.pubkey();
+    let instruction = build_transfer_instruction(
+        subscription,
+        &accounts.subscription,
+        &accounts.plan,
+        &accounts.token_program,
+        &caller,
+    )?;
     let blockhash = chain
         .rpc()
         .get_latest_blockhash()
         .await
         .context("get latest blockhash")?;
-    let transaction =
-        Transaction::new_signed_with_payer(&[instruction], Some(&caller), &[&keypair], blockhash);
-    let signature = chain
-        .rpc()
-        .send_and_confirm_transaction(&transaction)
-        .await
-        .context("send and confirm transfer_subscription")?;
-
-    Ok(ChargeResult {
-        signature: signature.to_string(),
-        amount: sub.terms.amount,
-    })
+    Ok(Transaction::new_signed_with_payer(
+        &[instruction],
+        Some(&caller),
+        &[keypair],
+        blockhash,
+    ))
 }
 
 #[cfg(test)]

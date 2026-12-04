@@ -1,6 +1,8 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use keeper_core::{accounts::ProgramAccount, chain::ChainClient, charge, config::Config, db};
+use keeper_core::collect::{self, Collection};
+use keeper_core::{accounts::ProgramAccount, chain::ChainClient, config::Config, db};
+use solana_keypair::read_keypair_file;
 use solana_pubkey::Pubkey;
 use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
@@ -61,15 +63,35 @@ async fn migrate(cfg: &Config) -> Result<()> {
 
 async fn pull(cfg: &Config, address: &str) -> Result<()> {
     let subscription: Pubkey = address.parse().context("invalid subscription address")?;
+    let keypair = read_keypair_file(&cfg.signer.keypair_path)
+        .map_err(|e| anyhow::anyhow!("reading keypair {}: {e}", cfg.signer.keypair_path))?;
     let chain = ChainClient::new(&cfg.rpc);
+    let pool = db::connect(&cfg.database.url).await?;
 
-    let result =
-        charge::charge_subscription(&chain, &cfg.signer.keypair_path, &subscription).await?;
-    info!(signature = %result.signature, amount = result.amount, "charge confirmed");
-
-    // Re-read the subscription to show the period being recorded on-chain.
-    let data = chain.get_account_data(&subscription).await?;
-    info!("{:#?}", ProgramAccount::decode(&data)?);
+    match collect::collect(&chain, &pool, &keypair, &subscription).await? {
+        Collection::Collected {
+            period_start,
+            signature,
+        } => info!(period_start, %signature, "charge confirmed"),
+        Collection::AlreadyCollected { period_start } => {
+            info!(period_start, "period already collected, nothing sent")
+        }
+        Collection::Halted { period_start } => {
+            info!(period_start, "period previously failed, not retrying")
+        }
+        Collection::Failed {
+            period_start,
+            class,
+            error,
+        } => {
+            error!(
+                period_start,
+                class = class.as_str(),
+                "charge failed: {error}"
+            );
+            anyhow::bail!("charge failed ({})", class.as_str());
+        }
+    }
     Ok(())
 }
 

@@ -1537,6 +1537,7 @@ dependencies = [
  "anyhow",
  "clap",
  "keeper-core",
+ "solana-keypair",
  "solana-pubkey 3.0.0",
  "tokio",
  "tracing",

@@ -6,6 +6,12 @@ use solana_rpc_client::nonblocking::rpc_client::RpcClient;
 
 use crate::config::RpcConfig;
 
+const CLOCK_SYSVAR: &str = "SysvarC1ock11111111111111111111111111111111";
+
+/// Byte offset of `unix_timestamp` in the Clock sysvar, after `slot`,
+/// `epoch_start_timestamp`, `epoch` and `leader_schedule_epoch` (8 bytes each).
+const CLOCK_UNIX_TIMESTAMP_OFFSET: usize = 32;
+
 pub struct ChainClient {
     rpc: RpcClient,
 }
@@ -51,6 +57,17 @@ impl ChainClient {
             .get_account(address)
             .await
             .with_context(|| format!("rpc get_account {address}"))
+    }
+
+    /// The cluster's current unix time, from the Clock sysvar: the same clock
+    /// the program checks periods against.
+    pub async fn unix_timestamp(&self) -> Result<i64> {
+        let clock: Pubkey = CLOCK_SYSVAR.parse().context("parse clock sysvar id")?;
+        let data = self.get_account_data(&clock).await?;
+        let bytes = data
+            .get(CLOCK_UNIX_TIMESTAMP_OFFSET..CLOCK_UNIX_TIMESTAMP_OFFSET + 8)
+            .context("clock sysvar data too short")?;
+        Ok(i64::from_le_bytes(bytes.try_into()?))
     }
 
     pub fn rpc(&self) -> &RpcClient {
