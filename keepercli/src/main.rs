@@ -26,6 +26,8 @@ enum Command {
         /// Base-58 address of the subscription to charge.
         address: String,
     },
+    /// Apply database migrations.
+    Migrate,
     /// Run the keeper.
     Run,
 }
@@ -45,8 +47,16 @@ async fn main() -> Result<()> {
         Command::Check => check(&cfg).await,
         Command::Inspect { address } => inspect(&cfg, &address).await,
         Command::Pull { address } => pull(&cfg, &address).await,
+        Command::Migrate => migrate(&cfg).await,
         Command::Run => anyhow::bail!("`run` is not implemented yet"),
     }
+}
+
+async fn migrate(cfg: &Config) -> Result<()> {
+    let pool = db::connect(&cfg.database.url).await?;
+    db::migrate(&pool).await?;
+    info!("migrations applied");
+    Ok(())
 }
 
 async fn pull(cfg: &Config, address: &str) -> Result<()> {

@@ -20,3 +20,14 @@ pub async fn ping(pool: &PgPool) -> Result<()> {
         .context("Database Ping")?;
     Ok(())
 }
+
+/// Apply any pending schema migrations. Migrations are embedded at compile time
+/// and tracked in the `_sqlx_migrations` table, so running this repeatedly is a
+/// no-op once the schema is current.
+pub async fn migrate(pool: &PgPool) -> Result<()> {
+    sqlx::migrate!("./migrations")
+        .run(pool)
+        .await
+        .context("Running database migrations")?;
+    Ok(())
+}
